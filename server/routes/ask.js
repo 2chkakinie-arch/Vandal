@@ -6,9 +6,8 @@ const { wrap } = require('./helpers');
 
 const router = express.Router();
 
-/* ------------------------------------------------ ♦ Ask (HavocPianoAI 連携) --
- * 動画の「概要欄」を読み込んだアシスタントに質問できる機能。
- * 鍵はユーザー提供のフリーキー。サーバー側のみに保持し、ブラウザには出さない。
+/* ------------------------------------------------ HavocPianoAI 連携 --
+ * HavocPianoのAPIkeyを絶対に不正利用しないでください。不正利用が発覚した場合、直ちに秘密鍵、機能が撤廃され法的措置を取る場合があります。
  */
 const HAVOC_URL = 'https://havoc.chc.ninja/v1/chat/completions';
 const HAVOC_KEY = 'sk-step37-8e6f1f4a9b2c3d5e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e';
@@ -37,7 +36,7 @@ router.post('/api/ask', wrap(async (req, res) => {
   const system = {
     role: 'system',
     content:
-      'あなたは動画サイト「Vandal」に搭載されたAIアシスタント「♦Ask」です。' +
+      'あなたは動画サイト「Vandal」に搭載されたAIアシスタント「VandAI」です。' +
       'ユーザーが今見ている動画の概要欄・タイトル・チャンネル情報を読み込んだ状態で、質問に簡潔かつ的確に日本語で答えます。' +
       '概要欄に無い情報を聞かれた場合は、概要欄にある内容から分かる範囲で答え、無い場合はその旨を正直に伝えた上で一般的な知識で補足してください。' +
       '回答は読みやすく、必要に応じて箇条書きを使い、長すぎないこと（目安400字以内）。\n\n' +
