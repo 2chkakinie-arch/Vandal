@@ -574,7 +574,7 @@ function scGet(key) {
 function scSet(key, d, ttl) {
   try { sessionStorage.setItem('vandal:sc:' + key, JSON.stringify({ d, exp: Date.now() + ttl })); } catch (_) { /* quota */ }
 }
-async function api(path, { ttl = 5 * 60e3, method = 'GET', body, persist = 0, headers } = {}) {
+async function api(path, { ttl = 5 * 60e3, method = 'GET', body, persist = 0, headers, signal } = {}) {
   const key = method + ':' + path + (body ? ':' + body : '');
   if (method === 'GET') {
     const hit = mem.get(key);
@@ -585,11 +585,12 @@ async function api(path, { ttl = 5 * 60e3, method = 'GET', body, persist = 0, he
     }
   }
   const inflight = api._inflight.get(key);
-  if (inflight) return inflight;
+  if (inflight && !signal) return inflight;
   const p = fetch(path, {
     method,
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(headers || {}) },
     body,
+    ...(signal ? { signal } : {}),
   }).then(async (res) => {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) { const e = new Error(j.error || ('HTTP ' + res.status)); e.status = res.status; e.payload = j; throw e; }
@@ -597,10 +598,10 @@ async function api(path, { ttl = 5 * 60e3, method = 'GET', body, persist = 0, he
       mem.set(key, { data: j, exp: Date.now() + ttl });
       if (persist) scSet(key, j, persist);
     }
-    api._inflight.delete(key);
+    if (!signal) api._inflight.delete(key);
     return j;
-  }).catch(e => { api._inflight.delete(key); throw e; });
-  api._inflight.set(key, p);
+  }).catch(e => { if (!signal) api._inflight.delete(key); throw e; });
+  if (!signal) api._inflight.set(key, p);
   return p;
 }
 api._inflight = new Map();

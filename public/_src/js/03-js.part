@@ -23,8 +23,8 @@ function renderResults(params) {
     if (!body) return;
     const KEY = { [T('動画')]: 'video', [T('チャンネル')]: 'channel', [T('再生リスト')]: 'playlist', [T('ショート')]: 'short' };
     const chipsHtml = `
-      <div class="chips" style="position:static;padding:0 0 16px">
-        ${['すべて', '動画', 'チャンネル', '再生リスト', 'ショート'].map(f => `<button class="chip ${T(f) === filtered ? 'active' : ''}" data-f="${T(f)}">${T(f)}</button>`).join('')}
+      <div class="chips search-filters" style="position:static;padding:0 0 16px">
+        ${['すべて', '動画', 'チャンネル', '再生リスト', 'ショート'].map(f => `<button type="button" class="chip ${T(f) === filtered ? 'active' : ''}" aria-pressed="${T(f) === filtered}" data-f="${T(f)}">${T(f)}</button>`).join('')}
       </div>`;
 
     let content = '';

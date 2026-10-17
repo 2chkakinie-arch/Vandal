@@ -1,9 +1,15 @@
 /* ================================================================= CHANNEL */
 function renderChannel(rawId, params) {
   setActiveNav('subs');
-  const id = decodeURIComponent(rawId);
+  let id;
+  try { id = decodeURIComponent(rawId); }
+  catch (_) { errBox(T('チャンネル情報を取得できませんでした'), () => render()); return; }
   const tabParams = params.get('params') || undefined;
   const cont = params.get('c') || undefined;
+  const routeHash = location.hash;
+  const controller = new AbortController();
+  let active = true;
+  let sent = null;
 
   app.innerHTML = `
     <div id="ch-wrap">
@@ -12,8 +18,15 @@ function renderChannel(rawId, params) {
       ${skGrid(8)}
     </div>`;
 
-  api(`/api/channel/${encodeURIComponent(id)}${tabParams ? '?params=' + encodeURIComponent(tabParams) : ''}${cont ? (tabParams ? '&' : '?') + 'c=' + encodeURIComponent(cont) : ''}`, { ttl: 8 * 60e3, persist: 5 * 60e3 })
+  const query = new URLSearchParams();
+  if (tabParams) query.set('params', tabParams);
+  if (cont) query.set('c', cont);
+  const queryString = query.toString();
+  const endpoint = `/api/channel/${encodeURIComponent(id)}${queryString ? '?' + queryString : ''}`;
+
+  api(endpoint, { ttl: 10 * 60e3, persist: 5 * 60e3, signal: controller.signal })
     .then((d) => {
+      if (!active || location.hash !== routeHash) return;
       const tabsHtml = (d.tabs || []).map(t =>
         `<a class="ch-tab ${t.selected || (!tabParams && t.title === 'ホーム') ? 'active' : ''}" href="#/channel/${encodeURIComponent(id)}${t.params ? '?params=' + encodeURIComponent(t.params) : ''}">${esc(t.title)}</a>`).join('');
       const vids = (d.items || []).filter(i => i.kind === 'video' || i.kind === 'short');
@@ -47,31 +60,46 @@ function renderChannel(rawId, params) {
         toast(subbed ? T('チャンネル登録しました（この端末に保存）') : T('登録を解除しました'));
       });
       if (d.continuation) {
-        // 永久読み込み: 継続トークンがある限りスクロールで動画を自動追記する。
-        // 既存グリッドへ追記すると（再生リストだけのチャンネル等で）対象要素が
-        // 無い・誤った場所へ入るバグがあったため、専用グリッドを末尾に用意する。
+        // 継続トークンが失効した場合はサーバーがタブを再取得して新しいトークンを発行する。
         let cont2 = d.continuation, loading = false;
         const more = document.createElement('div');
         more.className = 'grid';
         $('#ch-content')?.appendChild(more);
-        let sent = null;
         const loadMore = () => {
-          if (loading || !cont2) return;
+          if (!active || loading || !cont2) return;
           loading = true;
-          api(`/api/channel/${encodeURIComponent(id)}?c=${encodeURIComponent(cont2)}`, { ttl: 8 * 60e3 })
+          const nextQuery = new URLSearchParams();
+          if (tabParams) nextQuery.set('params', tabParams);
+          nextQuery.set('c', cont2);
+          api(`/api/channel/${encodeURIComponent(id)}?${nextQuery.toString()}`, { ttl: 3 * 60e3, signal: controller.signal })
             .then((n) => {
+              if (!active || location.hash !== routeHash) return;
               loading = false;
               cont2 = n.continuation;
-              const items = (n.items || []).filter(i => i.kind === 'video' || i.kind === 'short');
+              const existing = new Set([...($('#ch-content')?.querySelectorAll('[data-vid]') || [])].map((card) => card.dataset.vid).filter(Boolean));
+              const items = (n.items || []).filter(i =>
+                (i.kind === 'video' || i.kind === 'short') && i.id && !existing.has(i.id));
               more.insertAdjacentHTML('beforeend', items.map(v => (v.kind === 'short' ? shortCard(v) : videoCard(v))).join(''));
               if (!cont2) { sent?.done(); sent = null; }
             })
-            .catch(() => { loading = false; }); // 失敗時はスクロール再開で再試行
+            .catch(() => { loading = false; }); // スクロール継続時に再試行
         };
         sent = lazySentinel($('#ch-content'), loadMore);
       }
     })
-    .catch(e => errBox(T('チャンネルを読み込めませんでした: ') + e.message, () => renderChannel(rawId, params)));
+    .catch(e => {
+      if (!active || location.hash !== routeHash) return;
+      errBox(T('チャンネルを読み込めませんでした: ') + e.message, () => render());
+    });
+
+  return {
+    destroy() {
+      active = false;
+      controller.abort();
+      sent?.done();
+      sent = null;
+    },
+  };
 }
 
 /* ================================================================ PLAYLIST */

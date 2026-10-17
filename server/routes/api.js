@@ -129,10 +129,10 @@ router.get('/api/comments/:id', wrap(async (req, res) => {
   res.json(out);
 }));
 router.get('/api/channel/:id', wrap(async (req, res) => {
-  const raw = req.params.id || '';
+  const raw = String(req.params.id || '').slice(0, 512);
   res.json(await it.channel(raw, {
-    params: req.query.params ? String(req.query.params) : undefined,
-    continuation: req.query.c ? String(req.query.c) : undefined,
+    params: req.query.params ? String(req.query.params).slice(0, 2000) : undefined,
+    continuation: req.query.c ? String(req.query.c).slice(0, 8000) : undefined,
   }));
 }));
 // 【重要】/next・/panel-next は /:id より先に登録（/api/comments/next と同一根のバグ防止）。
