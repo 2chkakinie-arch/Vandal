@@ -334,3 +334,31 @@ html.dark {
   background: linear-gradient(90deg, #cdb079, #a9873f);
   box-shadow: none;
 }
+
+/* ---- Search category filters: restrained, neutral selection ---- */
+.results .search-filters {
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.results .search-filters .chip {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  box-shadow: none;
+  font-weight: 500;
+  transition: background var(--dur), color var(--dur), border-color var(--dur);
+}
+.results .search-filters .chip:hover {
+  background: var(--hover) !important;
+  border-color: transparent;
+  transform: none;
+}
+.results .search-filters .chip.active {
+  background: var(--chip-bg) !important;
+  color: var(--text) !important;
+  border-color: var(--border);
+  box-shadow: none !important;
+}

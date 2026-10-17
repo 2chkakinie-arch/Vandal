@@ -121,7 +121,13 @@ function parseLockup(lvm) {
     if (dt) { duration = dt; break; }
   }
 
-  const id = contentId
+  const browse = cmd?.browseEndpoint;
+  const canonical = browse?.canonicalBaseUrl || '';
+  const channelHandle = canonical.match(/^\/(\@[^/]+)/)?.[1] || '';
+  const channelId = kind === 'channel'
+    ? (browse?.browseId || contentId || url?.match(/\/channel\/(UC[\w-]+)/)?.[1] || '')
+    : '';
+  const id = (kind === 'channel' ? channelId : contentId)
     || (url?.match(/[?&]v=([\w-]{11})/)?.[1])
     || (url?.match(/shorts\/([\w-]{11})/)?.[1]);
   if (!id && !url) return null;
@@ -170,6 +176,7 @@ function parseLockup(lvm) {
     thumb,
     duration,
     channel,
+    ...(kind === 'channel' ? { handle: channelHandle } : {}),
     channelAvatar,
     metaTop,
     metaBottom,
@@ -280,12 +287,13 @@ function parseChannelRenderer(c) {
   if (!c?.channelId) return null;
   const canon = c.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl
     || c.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url || '';
+  const handle = canon.match(/^\/(\@[^/?#]+)/)?.[1] || '';
   return {
     kind: 'channel',
     id: c.channelId,
     url: '/channel/' + c.channelId,
     title: textOf(c.title),
-    handle: canon.startsWith('/@') ? canon.slice(1) : '',
+    handle,
     subs: textOf(c.subscriberCountText),
     videos: textOf(c.videoCountText),
     thumb: bestThumb(c.thumbnail?.thumbnails),

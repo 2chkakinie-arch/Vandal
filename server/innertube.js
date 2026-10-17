@@ -18,6 +18,10 @@ const { caches, CACHE_MIN } = require('./caches');
 const { YTError } = require('./errors');
 const { API_KEY, HOST_WEB, CLIENTS, PLAYER_CHAIN, probePlayable, sleep, rawFetch, transports, transportsForUrls, callApi, ENDPOINT_LOG_CH, tryParse, fetchText, getVisitorId, getVisitorIdFast } = require('./transport');
 const { deepFind, textOf, bestThumb, extractItems } = require('./parse');
+const {
+  normalizeChannelTarget, channelIdFromResponse, channelIdFromHtml,
+  parseChannelResponse, parseChannelContinuation,
+} = require('./channel');
 const { gocore } = require('./gocore');
 const { throwIfHedgeDefinitive } = require('./hedge');
 const { mesh } = require('./mesh');
@@ -32,6 +36,7 @@ const { mesh } = require('./mesh');
  * Vercel コールドブートでも「初回だけ遅い」を消す。期限切れは読み出し時に捨てる。 */
 const fs = require('node:fs');
 const nodePath = require('node:path');
+const crypto = require('node:crypto');
 const RT_DIR = process.env.VERCEL ? '/tmp/vandal-data' : nodePath.join(__dirname, '..', 'data');
 const RT_FILE = nodePath.join(RT_DIR, 'runtime-cache.json');
 const rt = { goodCombo: null, streams: {}, home: {} }; // streams['m:'+id]={e,exp} / ['p:'+id]={e,exp}
@@ -1349,118 +1354,162 @@ async function commentsNext(continuationIn) {
 
 /* ------------------------------------------------------------------ channel */
 
-function parseChannelHeader(res) {
-  const phv = deepFind(res, 'pageHeaderViewModel', 1)?.[0];
-  if (!phv) {
-    const c4 = deepFind(res, 'c4TabbedHeaderRenderer', 1)?.[0];
-    if (c4) return {
-      name: textOf(c4.title), handle: '', subs: textOf(c4.subscriberCountText),
-      videos: textOf(c4.videosCountText),
-      avatar: bestThumb(c4.avatar?.thumbnails),
-      banner: bestThumb(c4.banner?.thumbnails),
-    };
-    return null;
+const CHANNEL_PAGE_TTL = 10 * CACHE_MIN;
+const CHANNEL_PAGE_STALE_GRACE = 2 * 60 * CACHE_MIN;
+const CHANNEL_RESOLVE_TTL = 24 * 60 * CACHE_MIN;
+const CHANNEL_CONTINUATION_TTL = 3 * CACHE_MIN;
+const CHANNEL_BROWSE_CLIENTS = [
+  CLIENTS.WEB,
+  CLIENTS.ANDROID,
+  CLIENTS.ANDROID_OLD,
+];
+
+/** Retry the browse surface across client variants and, for stale tab params,
+ * fall back to the channel's default tab. Each individual request is already
+ * hedged across the available network routes by callApi(). */
+async function requestChannelBrowse(payload, { visitorId, hl = 'ja', gl = 'JP', params, continuation = false } = {}) {
+  const variants = [payload];
+  if (!continuation && payload.params) variants.push({ browseId: payload.browseId });
+  let lastError = null;
+
+  for (const variant of variants) {
+    for (const client of CHANNEL_BROWSE_CLIENTS) {
+      try {
+        const response = await callApi('browse', variant, client, { visitorId, hl, gl, timeout: 8000 });
+        if (response?.error) {
+          throw new YTError(response.error.message || 'チャンネル情報を取得できませんでした', 502, response.error.status || 'BROWSE_ERROR');
+        }
+        if (continuation) return parseChannelContinuation(response);
+
+        const parsed = parseChannelResponse(response, { params: variant.params || params });
+        if (parsed.hasChannelData) return parsed;
+        lastError = new YTError('YouTubeからチャンネル表示データが返りませんでした', 502, 'EMPTY_CHANNEL');
+      } catch (error) {
+        lastError = error;
+      }
+    }
   }
-  const md = phv.metadata?.contentMetadataViewModel;
-  const rows = (md?.metadataRows || []).map(r => (r.metadataParts || []).map(p => textOf(p.text)).filter(Boolean));
-  const flat = rows.flat();
-  const avatarSources = phv.image?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image?.sources
-    || deepFind(phv.image || {}, 'sources', 1)?.[0];
-  const bannerVM = phv.banner?.imageBannerViewModel || deepFind(phv, 'imageBannerViewModel', 1)?.[0];
-  return {
-    name: textOf(phv.title) || textOf(phv.pageTitle) || '',
-    handle: flat.find(t => t.startsWith('@')) || '',
-    subs: flat.find(t => /登録者/.test(t)) || '',
-    videos: flat.find(t => /本の動画|動画/.test(t) && !/登録者/.test(t)) || '',
-    description: textOf(phv.description?.descriptionPreviewViewModel?.description),
-    avatar: bestThumb(avatarSources),
-    banner: bestThumb(bannerVM?.image?.sources || bannerVM?.image?.images?.sources),
-    country: '',
-  };
+  throw lastError || new YTError('チャンネル情報を取得できませんでした', 502, 'CHANNEL_UNAVAILABLE');
 }
 
-function parseChannelTabs(res) {
-  const tabs = res?.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
-  return tabs.map(t => {
-    const tr = t.tabRenderer || t.expandableTabRenderer;
-    if (!tr || !tr.title) return null;
-    return {
-      title: tr.title,
-      selected: !!tr.selected,
-      params: tr.endpoint?.browseEndpoint?.params || null,
-    };
-  }).filter(Boolean);
+function channelContinuationKey(browseId, params, continuation) {
+  const tokenHash = crypto.createHash('sha1').update(String(continuation)).digest('hex').slice(0, 16);
+  return `chnext:${browseId}:${params || ''}:${tokenHash}`;
 }
 
 async function channel(idOrHandle, { params, continuation, hl = 'ja', gl = 'JP' } = {}) {
-  const browseId = await resolveChannelId(idOrHandle);
-  const visitorId = getVisitorIdFast(); // 高速化: 未取得なら並行取得し、今回のリクエストは待たせない
-  const payload = { browseId };
-  if (params) payload.params = params;
+  const target = normalizeChannelTarget(idOrHandle);
+  if (!target) throw new YTError('チャンネル指定が不正です', 400, 'BAD_CHANNEL');
+  const browseId = target.id || await resolveChannelId(idOrHandle);
+  const visitorId = getVisitorIdFast(); // 取得を裏で進め、初回 API 往復に直列追加しない
+
   if (continuation) {
-    const res = await callApi('browse', { continuation }, CLIENTS.WEB, { visitorId });
-    const eps = res?.onResponseReceivedEndpoints || [];
-    let items = [];
-    let cont = null;
-    for (const ep of eps) {
-      const bag = ep.appendContinuationItemsAction?.continuationItems || ep.reloadContinuationItemsCommand?.continuationItems || [];
-      const r = extractItems(bag);
-      items = items.concat(r.items);
-      if (r.continuation) cont = r.continuation;
-    }
-    return { items, continuation: cont };
+    const token = String(continuation).slice(0, 8000);
+    if (!token) throw new YTError('継続トークンが不正です', 400, 'BAD_CONTINUATION');
+    const key = channelContinuationKey(browseId, params, token);
+    return caches.api.wrap(key, CHANNEL_CONTINUATION_TTL, async () => {
+      try {
+        return await requestChannelBrowse({ continuation: token }, { visitorId, hl, gl, params, continuation: true });
+      } catch (error) {
+        // YouTube continuation tokens can expire. Re-fetch the selected tab to
+        // mint a fresh token; the client deduplicates already-rendered videos.
+        const expired = [400, 404].includes(error?.status)
+          || /^HTTP_(400|404)$/.test(error?.code || '')
+          || /EXPIRED|INVALID_ARGUMENT/.test(error?.code || '');
+        if (!expired && error?.code !== 'EMPTY_CHANNEL') throw error;
+        const refreshed = await requestChannelBrowse({ browseId, ...(params ? { params } : {}) }, { visitorId, hl, gl, params });
+        return { items: refreshed.items, continuation: refreshed.continuation, reset: true };
+      }
+    });
   }
-  const res = await callApi('browse', payload, CLIENTS.WEB, { visitorId });
-  const header = parseChannelHeader(res);
-  const tabs = parseChannelTabs(res);
-  // content of selected tab
-  const sel = (res?.contents?.twoColumnBrowseResultsRenderer?.tabs || [])
-    .map(t => t.tabRenderer || t.expandableTabRenderer).find(t => t && t.selected);
-  const content = sel?.content || null;
-  const { items, continuation: cont } = extractItems(content || res);
-  // sections (home tab) - keep flat
-  return {
-    id: browseId,
-    ...header,
-    tabs,
-    items,
-    continuation: cont,
+
+  const key = `channel:${browseId}:${params || 'home'}`;
+  const load = async () => {
+    const parsed = await requestChannelBrowse({ browseId, ...(params ? { params } : {}) }, { visitorId, hl, gl, params });
+    return {
+      id: browseId,
+      ...(parsed.header || {}),
+      tabs: parsed.tabs,
+      items: parsed.items,
+      continuation: parsed.continuation,
+    };
   };
+
+  // Cache hits are instant. For an expired but recent channel snapshot, render
+  // it immediately and refresh in the background (stale-while-revalidate).
+  const stale = caches.api.getExpired(key);
+  if (stale && stale.age <= CHANNEL_PAGE_STALE_GRACE
+    && stale.value?.id === browseId && Array.isArray(stale.value.items)) {
+    caches.api.wrap(key, CHANNEL_PAGE_TTL, load).catch((error) => {
+      logbus.debug('meta', 'チャンネル情報のバックグラウンド更新に失敗', { id: browseId, err: error?.message });
+    });
+    return stale.value;
+  }
+  const cached = caches.api.get(key);
+  if (cached) return cached;
+  return caches.api.wrap(key, CHANNEL_PAGE_TTL, load);
 }
 
 async function resolveChannelId(idOrHandle) {
-  if (!idOrHandle) throw new YTError('channel required', 400);
-  let id = String(idOrHandle).trim();
-  if (/^UC[\w-]{20,}$/.test(id)) return id;
-  let handle = id;
-  if (id.startsWith('@')) handle = id.slice(1);
-  else if (id.startsWith('channel/')) id = id.slice(8);
-  if (/^UC[\w-]{20,}$/.test(id)) return id;
-  const cacheKey = 'rh:' + handle.toLowerCase();
-  const cached = caches.api.get(cacheKey);
-  if (cached) return cached;
-  // 1) HTML page via transport — target the *owner* id specifically
-  try {
-    const html = await fetchText(`${HOST_WEB}/@${encodeURIComponent(handle)}`);
-    const jsUrl = html.match(/"PLAYER_JS_URL":"([^"]+)"/)?.[1];
-    if (jsUrl) sigSolver.notePlayerUrl(jsUrl.replace(/\\u0026/g, '&'));
-    const hEsc = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const m =
-      html.match(new RegExp(`"browseId":"(UC[\\w-]+)","canonicalBaseUrl":"/@${hEsc}"`, 'i'))
-      || html.match(/"externalId":"(UC[\w-]+)"/)
-      || html.match(/<meta property="og:url" content="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]+)"/)
-      || html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]+)"/)
-      || html.match(/"ownerUrls":\[[^\]]*"https?:\/\/www\.youtube\.com\/channel\/(UC[\w-]+)"/);
-    if (m) { caches.api.set(cacheKey, m[1], 3600e3); return m[1]; }
-  } catch (_) { /* fall through to search */ }
-  // 2) search fallback — prefer exact @handle match
-  const res = await search('@' + handle.replace(/^@/, ''));
-  const exact = res.items.find(i => i.kind === 'channel' && i.handle && i.handle.toLowerCase() === '@' + handle.toLowerCase());
-  const ch = exact || res.items.find(i => i.kind === 'channel');
-  const found = ch?.id?.startsWith('UC') ? ch.id : null;
-  if (!found) throw new YTError('チャンネルが見つかりません', 404, 'NOT_FOUND');
-  caches.api.set(cacheKey, found, 3600e3);
-  return found;
+  const target = normalizeChannelTarget(idOrHandle);
+  if (!target) throw new YTError('チャンネル指定が不正です', 400, 'BAD_CHANNEL');
+  if (target.id) return target.id;
+
+  const cacheKey = 'rh:' + target.key.toLowerCase();
+  return caches.api.wrap(cacheKey, CHANNEL_RESOLVE_TTL, async () => {
+    const url = HOST_WEB + target.path;
+    const visitorId = getVisitorIdFast();
+    const failures = [];
+
+    // InnerTube's resolve_url endpoint is usually the quickest and most
+    // stable way to map a handle/custom URL to the canonical UC channel ID.
+    for (const client of [CLIENTS.WEB, CLIENTS.ANDROID]) {
+      try {
+        const response = await callApi('resolve_url', { url }, client, { visitorId, timeout: 7000 });
+        const found = channelIdFromResponse(response, target);
+        if (found) return found;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+
+    // Public channel HTML is a separate fallback and is hedged over the
+    // available transports. Reject bot-wall/consent pages so another route
+    // can still win instead of accepting the first HTTP 200 blindly.
+    try {
+      const html = await fetchText(url, {
+        timeout: 7000,
+        accept: (document) => !!channelIdFromHtml(document, target),
+      });
+      const playerJsUrl = html.match(/"PLAYER_JS_URL":"([^"]+)"/)?.[1];
+      if (playerJsUrl) sigSolver.notePlayerUrl(playerJsUrl.replace(/\\u0026/g, '&'));
+      const found = channelIdFromHtml(html, target);
+      if (found) return found;
+    } catch (error) {
+      failures.push(error);
+    }
+
+    // Last resort: exact channel search. Never return an arbitrary first
+    // channel for a handle; only accept an exact handle or an unambiguous hit.
+    try {
+      const result = await search(target.searchQuery);
+      const channels = (result.items || []).filter((item) => item?.kind === 'channel' && /^UC[\w-]{20,}$/.test(item.id || ''));
+      const wantedHandle = String(target.handle || '').toLowerCase();
+      const exact = wantedHandle
+        ? channels.find((item) => String(item.handle || '').toLowerCase() === wantedHandle)
+        : null;
+      const unambiguous = channels.length === 1 && (!wantedHandle || !channels[0].handle) ? channels[0] : null;
+      const found = (exact || unambiguous)?.id;
+      if (found) return found;
+    } catch (error) {
+      failures.push(error);
+    }
+
+    const transient = failures.find((error) => error?.status >= 500
+      && error?.code !== 'INVALID_RESPONSE' && error?.code !== 'EMPTY_CHANNEL');
+    if (transient) throw transient;
+    throw new YTError('チャンネルが見つかりません', 404, 'NOT_FOUND');
+  });
 }
 
 /* ----------------------------------------------------------------- playlist */

@@ -111,14 +111,19 @@ const PLAYER_CHAIN = [
   { client: 'ANDROID', params: null },   // final: often SABR-only, solver may repair
 ];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-async function rawFetch(url, { method = 'GET', headers = {}, body, dispatcher, timeout = 9000 } = {}) {
+async function rawFetch(url, { method = 'GET', headers = {}, body, dispatcher, timeout = 9000, signal } = {}) {
   const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   const t = setTimeout(() => ac.abort(), timeout);
   try {
-    const res = await fetch(url, { method, headers, body, dispatcher, signal: ac.signal, redirect: 'follow' });
-    return res;
+    return await fetch(url, { method, headers, body, dispatcher, signal: ac.signal, redirect: 'follow' });
   } finally {
     clearTimeout(t);
+    try { signal?.removeEventListener?.('abort', onAbort); } catch (_) { /* noop */ }
   }
 }
 function transports(preferProxy, count = 2) {
@@ -221,26 +226,55 @@ const ENDPOINT_LOG_CH = {
   browse: 'meta',
 };
 function tryParse(s) { try { return JSON.parse(s); } catch (_) { return null; } }
-/** GET a text document (base.js, watch page) through the transport chain. */
-async function fetchText(url, { preferProxy, timeout = 12000, ret } = {}) {
-  let lastErr = null;
-  for (const t of transports(preferProxy)) {
+/** GET a text document (base.js, channel page) using parallel route hedging. */
+async function fetchText(url, { preferProxy, timeout = 12000, ret, accept } = {}) {
+  const chain = transports(preferProxy);
+  if (!chain.length) throw new YTError('fetch failed', 502);
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), timeout);
+  const headers = { 'User-Agent': CLIENTS.WEB.ua, 'Accept-Language': 'ja,en;q=0.9' };
+  const attempts = chain.map(async (transport) => {
     try {
       const res = await rawFetch(url, {
-        dispatcher: t.dispatcher,
+        dispatcher: transport.dispatcher,
         timeout,
-        headers: { 'User-Agent': CLIENTS.WEB.ua, 'Accept-Language': 'ja,en;q=0.9' },
+        signal: controller.signal,
+        headers,
       });
-      if (!res.ok) { if (t.kind === 'proxy') proxyManager.markBad(t.url); lastErr = new YTError('HTTP ' + res.status, 502); continue; }
-      if (t.kind === 'proxy') proxyManager.markGood(t.url);
-      if (ret) ret.transport = t;
-      return await res.text();
+      if (!res.ok) {
+        try { await res.body?.cancel?.(); } catch (_) { /* noop */ }
+        if (transport.kind === 'proxy') proxyManager.markBad(transport.url);
+        throw new YTError('HTTP ' + res.status, 502, 'HTTP_' + res.status);
+      }
+      const text = await res.text();
+      if (typeof accept === 'function' && !accept(text)) {
+        if (transport.kind === 'proxy') proxyManager.markBad(transport.url);
+        throw new YTError('unexpected text response', 502, 'INVALID_RESPONSE');
+      }
+      if (transport.kind === 'proxy') proxyManager.markGood(transport.url);
+      return { text, transport };
     } catch (e) {
-      if (t.kind === 'proxy') proxyManager.markBad(t.url);
-      lastErr = e;
+      if (transport.kind === 'proxy' && !(e instanceof YTError && (e.code === 'INVALID_RESPONSE' || /^HTTP_/.test(e.code || '')))) {
+        proxyManager.markBad(transport.url);
+      }
+      throw e;
     }
+  });
+
+  try {
+    const winner = await Promise.any(attempts);
+    if (ret) ret.transport = winner.transport;
+    return winner.text;
+  } catch (error) {
+    const errors = error instanceof AggregateError ? error.errors : [error];
+    // Prefer a useful upstream status over the cancellation/timeout from a
+    // competing route, while keeping the legacy 502 behavior for HTTP errors.
+    const useful = errors.find((e) => e && e.code !== 'UND_ERR_ABORTED' && e.name !== 'AbortError') || errors[0];
+    throw useful || new YTError('fetch failed', 502);
+  } finally {
+    clearTimeout(deadline);
+    controller.abort(); // stop losing requests and release their sockets
   }
-  throw lastErr || new YTError('fetch failed', 502);
 }
 /* ------------------------------------------------------------- visitor data */
 
