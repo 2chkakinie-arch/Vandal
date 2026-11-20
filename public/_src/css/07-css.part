@@ -154,6 +154,7 @@ html.dark #content::before { opacity: .9; }
   opacity: .5;
 }
 html.dark #masthead { box-shadow: 0 1px 0 rgba(91, 141, 255, .2), 0 10px 34px rgba(0, 0, 0, .5); }
+html.dark #masthead { background: var(--bg); }
 
 /* ---- ロゴ（logo.png ブランドワードマーク） ---- */
 .logo-img, .brand-wordmark-img {
