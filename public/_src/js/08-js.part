@@ -81,11 +81,11 @@ sInput.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') sBox.classList.add('hidden');
 });
 
-/* ================================================= テーマ（システム追従）/ ナビ */
+/* ================================================= テーマ（ダーク既定）/ ナビ */
 function themeMode() {
-  try { return localStorage.getItem('vandal-theme') || 'system'; } catch (_) { return 'system'; }
+  try { return localStorage.getItem('vandal-theme') || 'dark'; } catch (_) { return 'dark'; }
 }
-/** mode: 'system' | 'light' | 'dark' — 既定はシステム追従。ヘッダー切替ボタンは廃止し、設定から変更。 */
+/** mode: 'system' | 'light' | 'dark' — 既定はダーク（YouTube 様式）。設定から変更。 */
 function applyTheme(mode, { save = true } = {}) {
   mode = (mode || themeMode());
   const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -105,7 +105,11 @@ try {
 /* ================================================= 🌐 言語（自動切替）初期化 */
 applyStaticI18n();
 try {
-  const onLang = () => { if (Store.get('lang', 'auto') === 'auto') { applyStaticI18n(); render(); } };
+  const onLang = () => {
+    Store.del('i18n'); // 言語変更 → T() の解析キャッシュを破棄
+    _langCache = null;
+    if (Store.get('lang', 'auto') === 'auto') { applyStaticI18n(); render(); }
+  };
   window.addEventListener?.('languagechange', onLang);
 } catch (_) {}
 

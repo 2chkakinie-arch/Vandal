@@ -19,9 +19,10 @@
 <script>
 (function () {
   try {
-    // テーマ: 既定はシステム追従。保存値は system / light / dark。
+    // テーマ: 既定はダーク（YouTube 様式）。保存値は system / light / dark。
+    // 'system' が明示されたときだけ prefers-color-scheme を追従する。
     var saved = localStorage.getItem('vandal-theme');
-    var mode = saved || 'system';
+    var mode = saved || 'dark';
     var dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
     if (dark) document.documentElement.classList.add('dark');
     document.documentElement.dataset.theme = mode;

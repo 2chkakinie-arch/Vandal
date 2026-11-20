@@ -24,10 +24,10 @@
   --btn-black-text: #fff;
   --blue: #0aa5ff;
   --red: #ff3b30;
-  --accent: #5b8dff;
-  --accent-2: #2f9bff;
+  --accent: #ff0000;
+  --accent-2: #e01b1b;
   --accent-ink: #ffffff;
-  --accent-grad: linear-gradient(96deg, #5b8dff, #2fd9ff 52%, #7382ff);
+  --accent-grad: linear-gradient(180deg, #ff3b30 0%, #c40000 100%);
   --shadow: 0 6px 24px rgba(16, 20, 40, .10);
   --shadow-lg: 0 14px 44px rgba(16, 20, 40, .16);
   --focus: #5b8dff;
@@ -127,6 +127,7 @@ html.dark .brand-wordmark-img {
 html.dark .brand-wordmark-img:hover {
   filter: drop-shadow(0 4px 14px rgba(255, 61, 129, .5));
 }
+html.dark #search-input { background: #252525; border-color: #2b2b2b; }
 .logo-word,
 .brand-wordmark {
   --word-size: var(--brand-size, 21px);

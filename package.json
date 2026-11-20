@@ -29,5 +29,9 @@
     "undici": "^6.21.1",
     "ws": "^8.21.3",
     "youtube-search-api": "^2.0.1"
+  },
+  "devDependencies": {
+    "cssnano": "^9.9.0",
+    "terser": "^5.51.3"
   }
 }

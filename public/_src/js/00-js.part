@@ -14,7 +14,9 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const app = $('#app');
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* esc: 毎回のオブジェクト生成→置換関数オブジェクトの生成を避ける（高速化） */
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => String(s ?? '').replace(/[&<>"\']/g, (c) => ESC_MAP[c]);
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 function toast(msg, ms = 2600) {
@@ -188,7 +190,7 @@ const I18N_DICT = {
   '言語': { en: 'Language', zh: '语言', ru: 'Язык' },
   'オート（システムに合わせる）': { en: 'Auto (match system)', zh: '自动（跟随系统）', ru: 'Авто (как в системе)' },
   '言語はブラウザの言語設定から自動で切り替わります。': { en: 'Language is detected automatically from your browser settings.', zh: '语言会根据浏览器语言设置自动切换。', ru: 'Язык определяется автоматически по настройкам браузера.' },
-  '言語が変わっても、テーマはシステム設定と自動で同期します。': { en: 'The theme stays in sync with your system setting automatically.', zh: '主题会与系统设置自动保持同步。', ru: 'Тема автоматически синхронизируется с настройками системы.' },
+  'テーマはダークを既定とします。システム追従は選択できます。': { en: 'Theme defaults to Dark; follow the system if you choose System.', zh: '主题默认为深色；可跟随系统。', ru: 'Тема по умолчанию — Тёмная; следование системе можно включить.' },
   '音声入力': { en: 'Voice input', zh: '语音输入', ru: 'Голосовой ввод' },
   '検索バーのマイクから音声で検索できます。': { en: 'Use the microphone in the search bar to search by voice.', zh: '点击搜索栏的麦克风即可语音搜索。', ru: 'Используйте микрофон в строке поиска для голосового поиска.' },
   'このブラウザでは音声入力を利用できません。': { en: 'Voice input is not available in this browser.', zh: '此浏览器不支持语音输入。', ru: 'Голосовой ввод недоступен в этом браузере.' },
@@ -278,14 +280,23 @@ const I18N_DICT = {
   '視聴回数': { en: 'Views', zh: '播放次数', ru: 'Просмотры' },
   '件': { en: 'items', zh: '条', ru: 'шт.' },
 };
+let _langCache = null; // T() 高速化: 解析結果は保持（setLanguage が Store.del('i18n') で破棄）
 function i18nLangCode() {
+  if (_langCache) return _langCache;
+  const cached = Store.get('i18n', null);
+  if (cached) return (_langCache = cached);
   const saved = Store.get('lang', 'auto');
-  if (saved && saved !== 'auto') return saved;
+  if (saved && saved !== 'auto') {
+    Store.set('i18n', saved);
+    return (_langCache = saved);
+  }
   const nav = String((typeof navigator !== 'undefined' && navigator.language) || 'ja').toLowerCase();
-  if (nav.startsWith('ja')) return 'ja';
-  if (nav.startsWith('zh')) return 'zh';
-  if (nav.startsWith('ru')) return 'ru';
-  return 'en';
+  let code = 'en';
+  if (nav.startsWith('ja')) code = 'ja';
+  else if (nav.startsWith('zh')) code = 'zh';
+  else if (nav.startsWith('ru')) code = 'ru';
+  Store.set('i18n', code);
+  return (_langCache = code);
 }
 function currentLang() { return i18nLangCode(); }
 /** 日本語の UI 文字列を現在言語へ（辞書に無ければ原文を返す） */
@@ -315,6 +326,8 @@ function applyStaticI18n() {
 }
 function setLanguage(code) {
   Store.set('lang', code || 'auto');
+  Store.del('i18n');
+  _langCache = null;
   applyStaticI18n();
   if (typeof document !== 'undefined') {
     document.title = T('ホーム') + ' - Vandal';
@@ -391,9 +404,20 @@ function linkify(text) {
 
 /* -------------------------------------------------- local profile storage */
 const Store = {
-  get(k, def) { try { const v = JSON.parse(localStorage.getItem('vandal:' + k)); return v ?? def; } catch (_) { return def; } },
-  set(k, v) { try { localStorage.setItem('vandal:' + k, JSON.stringify(v)); } catch (_) { /* private mode */ } },
-  del(k) { try { localStorage.removeItem('vandal:' + k); } catch (_) { /* private mode */ } },
+  _memo: new Map(),
+  _read(k) {
+    try {
+      const v = JSON.parse(localStorage.getItem('vandal:' + k));
+      return (v === null || v === undefined) ? null : v;
+    } catch (_) { return null; }
+  },
+  get(k, def) {
+    if (!Store._memo.has(k)) Store._memo.set(k, Store._read(k));
+    const v = Store._memo.get(k);
+    return (v == null) ? def : v;
+  },
+  set(k, v) { Store._memo.delete(k); try { localStorage.setItem('vandal:' + k, JSON.stringify(v)); } catch (_) { /* private mode */ } },
+  del(k) { Store._memo.delete(k); try { localStorage.removeItem('vandal:' + k); } catch (_) { /* private mode */ } },
 };
 /** 期限付きローカル保存（直結学習など鮮度が命の情報用）。
  *  かつて directOk / directBlocked が無期限の localStorage フラグだったため、
